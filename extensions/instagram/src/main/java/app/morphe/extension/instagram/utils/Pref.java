@@ -505,6 +505,14 @@ public class Pref {
         return SharedPref.getBooleanPref(Settings.REMOVE_EMPTY_BOTTOM_SPACE);
     }
 
+    public static boolean glassNavigationBar() {
+        return SettingsStatus.glassNavigationBar && SharedPref.getBooleanPref(Settings.GLASS_NAVIGATION_BAR);
+    }
+
+    public static boolean glassNavigationBarFloating() {
+        return glassNavigationBar() && SharedPref.getBooleanPref(Settings.GLASS_NAVIGATION_BAR_FLOATING);
+    }
+
     public static boolean commentCopyButton() {
         return SharedPref.getBooleanPref(Settings.COMMENT_COPY_BUTTON) && SettingsStatus.copyCommentButton;
     }

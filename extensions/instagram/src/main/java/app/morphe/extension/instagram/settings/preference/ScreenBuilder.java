@@ -786,6 +786,25 @@ public class ScreenBuilder {
                     )
             );
         }
+        if (SettingsStatus.glassNavigationBar) {
+            addPreference(
+                    helper.switchPreference(
+                            str("piko_glass_navigation_bar"),
+                            str("piko_glass_navigation_bar_desc"),
+                            Settings.GLASS_NAVIGATION_BAR
+                    )
+            );
+            addPreference(
+                    helper.availableWhen(
+                            helper.switchPreference(
+                                    str("piko_glass_navigation_bar_floating"),
+                                    str("piko_glass_navigation_bar_floating_desc"),
+                                    Settings.GLASS_NAVIGATION_BAR_FLOATING
+                            ),
+                            () -> SharedPref.getBooleanPref(Settings.GLASS_NAVIGATION_BAR)
+                    )
+            );
+        }
     }
 
     private void buildProfileSection() {
