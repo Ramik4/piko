@@ -166,9 +166,9 @@
     <string name="piko_more_profile_options">More profile options</string>
     <string name="piko_remove_empty_bottom_space">Remove empty bottom space</string>
     <string name="piko_glass_navigation_bar">Glass navigation bar</string>
-    <string name="piko_glass_navigation_bar_desc">Makes the bottom tab bar translucent and lets the feed scroll behind it. Blurred on Android 12 and above</string>
+    <string name="piko_glass_navigation_bar_desc">Makes the bottom tab bar translucent. Blurred on Android 12 and above</string>
     <string name="piko_glass_navigation_bar_floating">Floating glass bar</string>
-    <string name="piko_glass_navigation_bar_floating_desc">Uses Instagram\'s floating tab bar as a rounded glass pill. Unavailable when Reels is your home feed</string>
+    <string name="piko_glass_navigation_bar_floating_desc">Uses Instagram\'s floating tab bar as a rounded glass pill with the feed scrolling behind it. Without it the bar only gets a frosted tint. Unavailable when Reels is your home feed</string>
     <string name="piko_inbox_lock">Inbox lock</string>
     <string name="piko_inbox_lock_desc">Hides your inbox behind your fingerprint, face or screen lock every time you open the app</string>
     <string name="piko_inbox_lock_notifications">Block notifications</string>
