@@ -14,6 +14,7 @@ import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -27,7 +28,10 @@ import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.SurfaceView;
@@ -46,6 +50,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 import app.morphe.extension.instagram.utils.Pref;
 import app.morphe.extension.shared.Logger;
@@ -64,8 +69,8 @@ import app.morphe.extension.shared.Utils;
  * Instagram 456 styles the bar in {@code MainTabUtil.applyTabBarStyle} as FIXED, FLOATING or
  * FIXED_IN_FLOATING_POSITION. Only FLOATING drops the bottom margin of the content containers, so
  * only there content scrolls behind the bar. The bar view then stays full width and its pill is
- * drawn by an {@link InsetDrawable}; the glass keeps those insets. FIXED keeps a solid bar
- * background, which becomes a frosted tint.
+ * drawn by an {@link InsetDrawable}; the glass keeps those insets and is lifted off the bottom edge.
+ * FIXED keeps a solid bar background, which becomes a frosted tint.
  */
 @SuppressWarnings("unused")
 public final class GlassNavigationBar {
@@ -75,23 +80,25 @@ public final class GlassNavigationBar {
     private static final String[] BAR_IDS = {"tab_bar", "floating_tab_bar", "bottom_tab_bar"};
     /** Individual tab ids, used to find the container if none of {@link #BAR_IDS} resolves. */
     private static final String[] TAB_IDS = {"feed_tab", "profile_tab", "clips_tab", "search_tab"};
-    /** Opaque divider/shadow views drawn on top of the bar. */
-    private static final String[] SHADOW_IDS = {"tab_bar_shadow", "tab_bar_divider"};
+    /**
+     * Views drawn over the bar: its divider, and the scrim Instagram adds above the floating bar,
+     * which would darken the lower half of the glass.
+     */
+    private static final String[] HIDDEN_IDS = {"tab_bar_shadow", "tab_bar_divider", "floating_tab_bar_nav_bar_gradient"};
     /** View tag holding the bar's style enum (FIXED, FLOATING, FIXED_IN_FLOATING_POSITION). */
     private static final String STYLE_TAG_ID = "tab_bar_style";
 
-    private static final float BLUR_RADIUS_DP = 26f;
-    private static final float SATURATION = 1.45f;
-    /** Tint over the blurred backdrop. */
-    private static final int TINT_ALPHA_BLUR_LIGHT = 0x99;
-    private static final int TINT_ALPHA_BLUR_DARK = 0x85;
-    /** Without blur the backdrop is noisy, so the tint stays nearly opaque. */
-    private static final int TINT_ALPHA_NO_BLUR = 0xE6;
+    private static final float BLUR_RADIUS_DP = 30f;
+    private static final float SATURATION = 1.8f;
+    /** Space between the floating glass and the bottom edge (above the system navigation inset). */
+    private static final float FLOAT_GAP_DP = 14f;
+    private static final float SHADOW_RADIUS_DP = 10f;
+    private static final float SHADOW_OFFSET_DP = 3f;
+    private static final float EDGE_WIDTH_DP = 1f;
     /** A solid child at least this share of the bar's width is treated as a background fill. */
     private static final float FILL_WIDTH_RATIO = 0.94f;
-    private static final float SHADOW_RADIUS_DP = 3f;
-    private static final float SHADOW_OFFSET_DP = 1f;
-    private static final int SHADOW_COLOR = 0x1D000000; // Instagram's floating_tab_bar_shadow
+    /** Frames between checks for decoration views Instagram adds or shows again. */
+    private static final int DECORATION_CHECK_FRAMES = 30;
 
     // Entries are removed when the activity is destroyed.
     private static final Map<Activity, Controller> controllers = new HashMap<>();
@@ -143,6 +150,76 @@ public final class GlassNavigationBar {
         return ResourceUtils.getIdentifier(ResourceType.ID, name);
     }
 
+    private static boolean isDark(int color) {
+        return (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) < 128;
+    }
+
+    /**
+     * Colors of the glass for a dark or light Instagram theme.
+     */
+    static final class Palette {
+        /** Instagram's opaque bar color the palette was made for. */
+        final int base;
+        final boolean dark;
+        /** Over the blurred backdrop. */
+        final int tint;
+        /** Without blur the backdrop is noisy, so the tint stays nearly opaque. */
+        final int tintNoBlur;
+        /** Top highlight, fading out towards the middle. */
+        final int sheen;
+        /** Edge stroke, from the top to the bottom. */
+        final int edgeTop;
+        final int edgeBottom;
+        /** Stands in for video surfaces, which cannot be recorded. */
+        final int surfaceFill;
+        /** Selected tab bubble. */
+        final int bubbleFill;
+        final int bubbleStroke;
+        final int shadow;
+        /** Applied to the blurred backdrop: more vivid, and darkened or brightened towards the theme. */
+        final ColorMatrix backdrop = new ColorMatrix();
+
+        Palette(int base) {
+            this.base = base;
+            dark = isDark(base);
+            int rgb = base & 0x00FFFFFF;
+            float scale;
+            float offset;
+            if (dark) {
+                tint = rgb | 0x52000000;
+                tintNoBlur = rgb | 0xE6000000;
+                sheen = 0x1FFFFFFF;
+                edgeTop = 0x5CFFFFFF;
+                edgeBottom = 0x14FFFFFF;
+                surfaceFill = 0xFF2C2C30;
+                bubbleFill = 0x2EFFFFFF;
+                bubbleStroke = 0x29FFFFFF;
+                shadow = 0x4D000000;
+                scale = 0.8f;
+                offset = 0f;
+            } else {
+                tint = rgb | 0x6B000000;
+                tintNoBlur = rgb | 0xEB000000;
+                sheen = 0x73FFFFFF;
+                edgeTop = 0xD9FFFFFF;
+                edgeBottom = 0x1A000000;
+                surfaceFill = 0xFFD6D6DA;
+                bubbleFill = 0x14000000;
+                bubbleStroke = 0x0F000000;
+                shadow = 0x2E000000;
+                scale = 0.86f;
+                offset = 0.14f * 255f;
+            }
+            backdrop.setSaturation(SATURATION);
+            backdrop.postConcat(new ColorMatrix(new float[]{
+                    scale, 0, 0, 0, offset,
+                    0, scale, 0, 0, offset,
+                    0, 0, scale, 0, offset,
+                    0, 0, 0, 1, 0,
+            }));
+        }
+    }
+
     /**
      * Tracks the tab bar of one main activity and refreshes the glass backdrop before every frame.
      */
@@ -150,21 +227,30 @@ public final class GlassNavigationBar {
         private final View decor;
         private final int[] barIds;
         private final int[] tabIds;
-        private final int[] shadowIds;
+        private final int[] hiddenIds;
         private final int styleTagId;
+        private final int gap;
         private final int[] decorLocation = new int[2];
         private final int[] barLocation = new int[2];
+        private final List<RectF> surfaces = new ArrayList<>();
+        private final RectF capture = new RectF();
+        /** Selected-tab backgrounds already restyled, with the theme they were restyled for. */
+        private final Map<Drawable, Boolean> bubbles = new WeakHashMap<>();
 
         private View bar;
         private GlassDrawable glass;
+        private int liftedHeight = -1;
+        private int liftedPadding = -1;
+        private int frames;
         private boolean failed;
 
         Controller(Activity activity) {
             this.decor = activity.getWindow().getDecorView();
             this.barIds = ids(BAR_IDS);
             this.tabIds = ids(TAB_IDS);
-            this.shadowIds = ids(SHADOW_IDS);
+            this.hiddenIds = ids(HIDDEN_IDS);
             this.styleTagId = id(STYLE_TAG_ID);
+            this.gap = Math.round(FLOAT_GAP_DP * decor.getResources().getDisplayMetrics().density);
         }
 
         private static int[] ids(String[] names) {
@@ -196,12 +282,21 @@ public final class GlassNavigationBar {
                 }
                 if (current.getVisibility() != View.VISIBLE || current.getWidth() == 0) return true;
 
-                // Instagram restyles the bar on theme and tab changes.
+                // Instagram restyles the bar on theme, session and layout changes.
                 if (current.getBackground() != glass) adopt(current);
+                if (glass.floating) lift(current);
+                styleBubbles(current);
+                if (frames++ % DECORATION_CHECK_FRAMES == 0) hideDecorations();
 
                 decor.getLocationInWindow(decorLocation);
                 current.getLocationInWindow(barLocation);
-                glass.record(decor, current, barLocation[0] - decorLocation[0], barLocation[1] - decorLocation[1]);
+                int x = barLocation[0] - decorLocation[0];
+                int y = barLocation[1] - decorLocation[1];
+                Rect shape = glass.shape;
+                capture.set(x + shape.left, y + shape.top, x + shape.right, y + shape.bottom);
+                surfaces.clear();
+                collectSurfaces(decor, 0f, 0f, current);
+                glass.record(decor, current, x, y, surfaces);
             } catch (Throwable t) {
                 // Never break drawing of the whole window: fall back to Instagram's own bar.
                 failed = true;
@@ -228,12 +323,14 @@ public final class GlassNavigationBar {
         private void bind(View view) {
             bar = view;
             glass = new GlassDrawable(view.getResources().getDisplayMetrics().density);
+            liftedHeight = -1;
+            liftedPadding = -1;
             adopt(view);
             Logger.printDebug(() -> "Glass navigation bar: bound to " + view.getClass().getName());
         }
 
         /**
-         * Puts the glass drawable behind the bar, keeping Instagram's surface color as its tint.
+         * Puts the glass drawable behind the bar, keeping Instagram's surface color for its tone.
          */
         private void adopt(View view) {
             Drawable original = view.getBackground();
@@ -242,9 +339,9 @@ public final class GlassNavigationBar {
             // The insets place the pill inside the full-width bar. The glass has no padding, so
             // setBackground keeps the padding Instagram set for the tabs.
             if (original instanceof InsetDrawable) original.getPadding(insets);
-            else if (floating && original instanceof GlassDrawable) insets.set(((GlassDrawable) original).insets);
+            else if (floating && original instanceof GlassDrawable) insets.set(((GlassDrawable) original).baseInsets);
             glass.setShape(floating, insets);
-            glass.setBaseColor(surfaceColor(original));
+            glass.setPalette(new Palette(surfaceColor(original)));
             view.setBackground(glass);
 
             // Opaque solid fills inside the bar would hide the glass.
@@ -259,10 +356,114 @@ public final class GlassNavigationBar {
                     }
                 }
             }
-            for (int id : shadowIds) {
+            hideDecorations();
+        }
+
+        /**
+         * Floats the pill above the bottom edge. Instagram sizes the floating bar to end at the
+         * navigation inset, so the bar grows by the gap and its tabs move up with the glass. When
+         * Instagram sizes the bar again, the gap is added again on top of its new size.
+         */
+        private void lift(View view) {
+            ViewGroup.LayoutParams params = view.getLayoutParams();
+            if (params == null || params.height <= 0) return;
+            int padding = view.getPaddingBottom();
+            if (params.height != liftedHeight || padding != liftedPadding) {
+                params.height += gap;
+                view.setLayoutParams(params);
+                view.setPadding(view.getPaddingLeft(), view.getPaddingTop(), view.getPaddingRight(), padding + gap);
+                liftedHeight = params.height;
+                liftedPadding = padding + gap;
+            }
+            glass.setLift(gap);
+        }
+
+        private void hideDecorations() {
+            for (int id : hiddenIds) {
                 if (id == 0) continue;
-                View shadow = decor.findViewById(id);
-                if (shadow != null) shadow.setAlpha(0f);
+                View view = decor.findViewById(id);
+                if (view != null && view.getAlpha() != 0f) view.setAlpha(0f);
+            }
+        }
+
+        /**
+         * Instagram's selected tab sits on a solid rounded rectangle: a state list whose selected
+         * state is a layer holding a {@link GradientDrawable}. It becomes a translucent bubble.
+         */
+        private void styleBubbles(View view) {
+            if (!(view instanceof ViewGroup)) return;
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                styleBubble(child);
+                if (child instanceof ViewGroup) {
+                    ViewGroup tab = (ViewGroup) child;
+                    for (int j = 0; j < tab.getChildCount(); j++) styleBubble(tab.getChildAt(j));
+                }
+            }
+        }
+
+        private void styleBubble(View view) {
+            Drawable background = view.getBackground();
+            if (!(background instanceof StateListDrawable)) return;
+            Palette palette = glass.palette;
+            Boolean styledDark = bubbles.get(background);
+            if (styledDark != null && styledDark == palette.dark) return;
+
+            StateListDrawable states = (StateListDrawable) background;
+            boolean styled = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                for (int i = 0; i < states.getStateCount(); i++) {
+                    styled |= styleBubbleShape(states.getStateDrawable(i), palette);
+                }
+            } else if (view.isSelected()) {
+                styled = styleBubbleShape(states.getCurrent(), palette);
+            }
+            if (styled) {
+                bubbles.put(background, palette.dark);
+                background.invalidateSelf();
+            }
+        }
+
+        private boolean styleBubbleShape(@Nullable Drawable drawable, Palette palette) {
+            if (drawable instanceof LayerDrawable) {
+                LayerDrawable layers = (LayerDrawable) drawable;
+                boolean styled = false;
+                for (int i = 0; i < layers.getNumberOfLayers(); i++) {
+                    styled |= styleBubbleShape(layers.getDrawable(i), palette);
+                }
+                return styled;
+            }
+            if (drawable instanceof GradientDrawable) {
+                GradientDrawable shape = (GradientDrawable) drawable.mutate();
+                shape.setColor(palette.bubbleFill);
+                shape.setStroke(Math.max(1, Math.round(EDGE_WIDTH_DP * glass.density)), palette.bubbleStroke);
+                return true;
+            }
+            return false;
+        }
+
+        /**
+         * Collects, in decor coordinates, the video surfaces under the glass. A surface view shows
+         * through a hole in the window, which the backdrop cannot blur.
+         */
+        private void collectSurfaces(View view, float left, float top, View skip) {
+            if (view == skip || view.getVisibility() != View.VISIBLE) return;
+            float right = left + view.getWidth();
+            float bottom = top + view.getHeight();
+            if (right <= capture.left || left >= capture.right || bottom <= capture.top || top >= capture.bottom) return;
+            if (view instanceof SurfaceView) {
+                surfaces.add(new RectF(left, top, right, bottom));
+                return;
+            }
+            if (!(view instanceof ViewGroup)) return;
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                collectSurfaces(child,
+                        left + child.getLeft() - group.getScrollX() + child.getTranslationX(),
+                        top + child.getTop() - group.getScrollY() + child.getTranslationY(),
+                        skip);
             }
         }
 
@@ -281,107 +482,126 @@ public final class GlassNavigationBar {
                 int color = ((ColorDrawable) background).getColor();
                 if (Color.alpha(color) > 0) return color | 0xFF000000;
             }
-            if (background instanceof GlassDrawable) return ((GlassDrawable) background).baseColor;
+            if (background instanceof GlassDrawable) return ((GlassDrawable) background).palette.base;
             int night = decor.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
             return night == Configuration.UI_MODE_NIGHT_YES ? Color.BLACK : Color.WHITE;
         }
 
         /**
-         * Fill color of Instagram's obfuscated pill drawable: its only opaque paint.
+         * Fill color of Instagram's obfuscated pill drawable. Its shadow paint is also opaque and
+         * shader-less between draws, but keeps the default black, so another opaque color wins.
          */
         @Nullable
         private static Integer opaquePaintColor(@Nullable Drawable drawable) {
             if (drawable == null) return null;
+            Integer found = null;
             try {
                 for (Field field : drawable.getClass().getDeclaredFields()) {
                     if (field.getType() != Paint.class) continue;
                     field.setAccessible(true);
                     Paint paint = (Paint) field.get(drawable);
-                    if (paint != null && paint.getShader() == null && Color.alpha(paint.getColor()) == 0xFF) {
-                        return paint.getColor();
-                    }
+                    if (paint == null || paint.getShader() != null || Color.alpha(paint.getColor()) != 0xFF) continue;
+                    if (paint.getColor() != Color.BLACK) return paint.getColor();
+                    found = paint.getColor();
                 }
             } catch (Throwable ignored) {
                 // Fall back to the theme color.
             }
-            return null;
+            return found;
         }
     }
 
     /**
-     * Rounded glass surface: blurred backdrop, surface tint and a thin highlight edge.
+     * Glass surface: soft shadow, blurred backdrop, tone tint, top sheen and a light edge.
      */
     static final class GlassDrawable extends Drawable {
-        private final float density;
+        final float density;
         private final boolean blur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
         private final Paint tintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint surfacePaint = new Paint();
         /** Glass shape inside the bounds; the pill in floating style. */
+        final Rect shape = new Rect();
         private final RectF rect = new RectF();
-        private final Rect shape = new Rect();
-        final Rect insets = new Rect();
+        private final RectF edge = new RectF();
         private final Path clip = new Path();
+        /** Instagram's pill insets, without the lift. */
+        final Rect baseInsets = new Rect();
         @Nullable
         private final Object backdrop; // RenderNode on Android 12+
 
-        int baseColor = Color.WHITE;
-        private boolean floating;
+        Palette palette = new Palette(Color.WHITE);
+        boolean floating;
+        private int lift;
 
         GlassDrawable(float density) {
             this.density = density;
             edgePaint.setStyle(Paint.Style.STROKE);
-            edgePaint.setStrokeWidth(Math.max(1f, density * 0.75f));
+            edgePaint.setStrokeWidth(Math.max(1f, EDGE_WIDTH_DP * density));
             shadowPaint.setColor(Color.TRANSPARENT);
-            shadowPaint.setShadowLayer(SHADOW_RADIUS_DP * density, 0f, SHADOW_OFFSET_DP * density, SHADOW_COLOR);
-            backdrop = blur ? Backdrop.create(BLUR_RADIUS_DP * density) : null;
-            setBaseColor(Color.WHITE);
+            backdrop = blur ? Backdrop.create() : null;
+            setPalette(palette);
         }
 
-        void setBaseColor(int color) {
-            baseColor = color;
-            boolean dark = isDark(color);
-            int alpha = !blur ? TINT_ALPHA_NO_BLUR : dark ? TINT_ALPHA_BLUR_DARK : TINT_ALPHA_BLUR_LIGHT;
-            tintPaint.setColor((color & 0x00FFFFFF) | (alpha << 24));
-            edgePaint.setColor(dark ? 0x2EFFFFFF : 0x1F000000);
+        void setPalette(Palette value) {
+            palette = value;
+            tintPaint.setColor(blur ? value.tint : value.tintNoBlur);
+            surfacePaint.setColor(value.surfaceFill);
+            shadowPaint.setShadowLayer(SHADOW_RADIUS_DP * density, 0f, SHADOW_OFFSET_DP * density, value.shadow);
+            if (backdrop != null) Backdrop.setEffect(backdrop, BLUR_RADIUS_DP * density, value.backdrop);
+            updateShape(getBounds());
             invalidateSelf();
         }
 
         void setShape(boolean floating, Rect insets) {
             this.floating = floating;
-            this.insets.set(floating ? insets : new Rect());
-            updatePath(getBounds());
+            baseInsets.set(floating ? insets : new Rect());
+            if (!floating) lift = 0;
+            updateShape(getBounds());
             invalidateSelf();
         }
 
-        void record(View root, View bar, int x, int y) {
-            if (backdrop != null && !shape.isEmpty()) {
-                Backdrop.record(backdrop, root, bar, x + shape.left, y + shape.top,
-                        shape.width(), shape.height(), baseColor);
-            }
+        void setLift(int value) {
+            if (lift == value) return;
+            lift = value;
+            updateShape(getBounds());
+            invalidateSelf();
         }
 
-        private static boolean isDark(int color) {
-            return (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) < 128;
+        void record(View root, View bar, int x, int y, List<RectF> surfaces) {
+            if (backdrop != null && !shape.isEmpty()) {
+                Backdrop.record(backdrop, root, bar, x + shape.left, y + shape.top,
+                        shape.width(), shape.height(), palette.surfaceFill, surfaces, surfacePaint);
+            }
         }
 
         private float radius() {
             return floating ? shape.height() / 2f : 0f;
         }
 
-        private void updatePath(Rect bounds) {
-            shape.set(bounds.left + insets.left, bounds.top + insets.top,
-                    bounds.right - insets.right, bounds.bottom - insets.bottom);
+        private void updateShape(Rect bounds) {
+            shape.set(bounds.left + baseInsets.left, bounds.top + baseInsets.top,
+                    bounds.right - baseInsets.right, bounds.bottom - baseInsets.bottom - lift);
             if (shape.isEmpty()) shape.set(bounds);
             rect.set(shape);
+            float half = edgePaint.getStrokeWidth() / 2f;
+            edge.set(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half);
             clip.reset();
             float r = radius();
             clip.addRoundRect(rect, r, r, Path.Direction.CW);
+
+            if (shape.isEmpty()) return;
+            edgePaint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
+                    palette.edgeTop, palette.edgeBottom, Shader.TileMode.CLAMP));
+            sheenPaint.setShader(new LinearGradient(0, rect.top, 0, rect.centerY(),
+                    palette.sheen, palette.sheen & 0x00FFFFFF, Shader.TileMode.CLAMP));
         }
 
         @Override
         protected void onBoundsChange(@NonNull Rect bounds) {
-            updatePath(bounds);
+            updateShape(bounds);
         }
 
         @Override
@@ -403,15 +623,15 @@ public final class GlassNavigationBar {
             if (backdrop != null && canvas.isHardwareAccelerated()) {
                 Backdrop.draw(canvas, backdrop, shape);
             }
-            canvas.drawRect(shape, tintPaint);
+            canvas.drawRect(rect, tintPaint);
+            canvas.drawRect(rect.left, rect.top, rect.right, rect.centerY(), sheenPaint);
             canvas.restoreToCount(save);
 
-            float half = edgePaint.getStrokeWidth() / 2f;
             if (floating) {
-                float r = radius - half;
-                canvas.drawRoundRect(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half, r, r, edgePaint);
+                float r = radius - edgePaint.getStrokeWidth() / 2f;
+                canvas.drawRoundRect(edge, r, r, edgePaint);
             } else {
-                canvas.drawLine(rect.left, rect.top + half, rect.right, rect.top + half, edgePaint);
+                canvas.drawLine(edge.left, edge.top, edge.right, edge.top, edgePaint);
             }
         }
 
@@ -438,27 +658,35 @@ public final class GlassNavigationBar {
 
     /**
      * Android 12+ backdrop: a render node holding a blurred recording of the views behind the bar.
+     * Typed as {@link Object} outside this class, so older Android versions never load RenderNode.
      */
     @RequiresApi(Build.VERSION_CODES.S)
     private static final class Backdrop {
-        static Object create(float radiusPx) {
-            RenderNode node = new RenderNode("PikoGlassNavigationBar");
-            ColorMatrix saturation = new ColorMatrix();
-            saturation.setSaturation(SATURATION);
-            node.setRenderEffect(RenderEffect.createChainEffect(
-                    RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(saturation)),
-                    RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)));
-            return node;
+        static Object create() {
+            return new RenderNode("PikoGlassNavigationBar");
         }
 
-        static void record(Object backdrop, View root, View bar, int x, int y, int width, int height, int baseColor) {
+        static void setEffect(Object backdrop, float radiusPx, ColorMatrix color) {
+            ((RenderNode) backdrop).setRenderEffect(RenderEffect.createChainEffect(
+                    RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(color)),
+                    RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)));
+        }
+
+        static void record(Object backdrop, View root, View bar, int x, int y, int width, int height,
+                           int fill, List<RectF> surfaces, Paint surfacePaint) {
             RenderNode node = (RenderNode) backdrop;
             node.setPosition(0, 0, width, height);
             RecordingCanvas canvas = node.beginRecording(width, height);
             try {
-                canvas.drawColor(baseColor);
+                canvas.drawColor(fill);
+                int save = canvas.save();
                 canvas.translate(-x, -y);
                 drawBehind(canvas, root, bar);
+                canvas.restoreToCount(save);
+                // Video surfaces punch holes that would show sharp video through the glass.
+                for (RectF surface : surfaces) {
+                    canvas.drawRect(surface.left - x, surface.top - y, surface.right - x, surface.bottom - y, surfacePaint);
+                }
             } finally {
                 node.endRecording();
             }
