@@ -15,14 +15,14 @@ import app.morphe.patcher.patch.patch
 
 /**
  * The glass itself is drawn by the extension, which finds the tab bar by resource id at runtime.
- * The patch only turns on Instagram's bottom edge-to-edge layout (and optionally its floating tab
- * bar) so content scrolls behind the bar, and registers the extension during settings load.
+ * The patch only turns on Instagram's bottom edge-to-edge layout and its floating tab
+ * bar so content scrolls behind the bar, and registers the extension during settings load.
  */
 @Suppress("unused")
 val glassNavigationBarPatch =
     patch(
         name = "Glass navigation bar",
-        description = "Gives the bottom navigation bar a translucent, blurred glass look with an optional floating style",
+        description = "Adds an option to turn the bottom navigation bar into a floating, blurred glass bar",
         default = false,
     ) {
         compatibleWith(COMPATIBILITY_INSTAGRAM)

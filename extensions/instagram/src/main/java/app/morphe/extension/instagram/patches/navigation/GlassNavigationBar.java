@@ -104,8 +104,14 @@ public final class GlassNavigationBar {
     private static final float SHADOW_RADIUS_DP = 10f;
     private static final float SHADOW_OFFSET_DP = 3f;
     private static final float EDGE_WIDTH_DP = 1f;
-    /** Instagram's dark surface, used when the dark tone is forced over a light theme. */
-    private static final int DARK_SURFACE = 0xFF0C1014;
+    /** Blur radius of the backdrop. */
+    private static final int BLUR_DP = 20;
+    /** Opacity of the theme color over the blurred backdrop, in percent. */
+    private static final int TINT_OPACITY = 30;
+    /** Distance the floating pill is lifted above Instagram's own position. */
+    private static final int GAP_DP = 8;
+    /** Height of the floating pill. */
+    private static final int PILL_HEIGHT_DP = 50;
     /** A solid child at least this share of the bar's width is treated as a background fill. */
     private static final float FILL_WIDTH_RATIO = 0.94f;
     /** Largest notification badge in the bar whose ring is removed. */
@@ -157,19 +163,13 @@ public final class GlassNavigationBar {
                 }
 
                 @Override
-                public void onActivityResumed(@NonNull Activity activity) {
-                    Controller controller = controllers.get(activity);
-                    // The style may have changed in Piko settings.
-                    if (controller != null) controller.reloadStyle();
-                }
-
-                @Override
                 public void onActivityDestroyed(@NonNull Activity activity) {
                     Controller controller = controllers.remove(activity);
                     if (controller != null) controller.stop();
                 }
 
                 @Override public void onActivityStarted(@NonNull Activity activity) {}
+                @Override public void onActivityResumed(@NonNull Activity activity) {}
                 @Override public void onActivityPaused(@NonNull Activity activity) {}
                 @Override public void onActivityStopped(@NonNull Activity activity) {}
                 @Override public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle state) {}
@@ -188,56 +188,11 @@ public final class GlassNavigationBar {
     }
 
     /**
-     * The user's choices for the glass, from Piko settings.
-     */
-    static final class Style {
-        final int blurDp;
-        /** Tint opacity in percent. */
-        final int opacity;
-        final String tone;
-        final int gapDp;
-        /** Height of the floating pill. */
-        final int heightDp;
-        final boolean edge;
-        final boolean bubble;
-
-        Style(int blurDp, int opacity, String tone, int gapDp, int heightDp, boolean edge, boolean bubble) {
-            this.heightDp = heightDp;
-            this.blurDp = blurDp;
-            this.opacity = opacity;
-            this.tone = tone == null ? "auto" : tone;
-            this.gapDp = gapDp;
-            this.edge = edge;
-            this.bubble = bubble;
-        }
-
-        static Style load() {
-            return new Style(Pref.glassNavigationBarBlur(), Pref.glassNavigationBarOpacity(),
-                    Pref.glassNavigationBarTone(), Pref.glassNavigationBarGap(), Pref.glassNavigationBarHeight(),
-                    Pref.glassNavigationBarEdge(), Pref.glassNavigationBarBubble());
-        }
-
-        @Override
-        public boolean equals(Object other) {
-            if (!(other instanceof Style)) return false;
-            Style style = (Style) other;
-            return blurDp == style.blurDp && opacity == style.opacity && tone.equals(style.tone)
-                    && gapDp == style.gapDp && heightDp == style.heightDp && edge == style.edge && bubble == style.bubble;
-        }
-
-        @Override
-        public int hashCode() {
-            return (((blurDp * 31 + opacity) * 31 + gapDp) * 31 + heightDp) * 31 + tone.hashCode();
-        }
-    }
-
-    /**
-     * Colors of the glass for a style and Instagram's bar color.
+     * Colors of the glass for Instagram's bar color.
      */
     static final class Palette {
         /** Instagram's opaque bar color the palette was made for. */
         final int instagramColor;
-        final Style style;
         final boolean dark;
         /** Over the blurred backdrop. */
         final int tint;
@@ -262,20 +217,11 @@ public final class GlassNavigationBar {
         /** Applied to the blurred backdrop: more vivid, and slightly toned towards the glass. */
         final ColorMatrix backdrop = new ColorMatrix();
 
-        Palette(int instagramColor, Style style) {
+        Palette(int instagramColor) {
             this.instagramColor = instagramColor;
-            this.style = style;
-            int base;
-            if ("light".equals(style.tone)) {
-                base = isDark(instagramColor) ? Color.WHITE : instagramColor;
-            } else if ("dark".equals(style.tone)) {
-                base = isDark(instagramColor) ? instagramColor : DARK_SURFACE;
-            } else {
-                base = instagramColor;
-            }
-            dark = isDark(base);
-            int rgb = base & 0x00FFFFFF;
-            int alpha = Math.round(style.opacity * 2.55f);
+            dark = isDark(instagramColor);
+            int rgb = instagramColor & 0x00FFFFFF;
+            int alpha = Math.round(TINT_OPACITY * 2.55f);
             tint = rgb | (alpha << 24);
             this.base = rgb | 0xFF000000;
             tintNoBlur = rgb | (Math.max(alpha, 0xE6) << 24);
@@ -374,10 +320,9 @@ public final class GlassNavigationBar {
         private final Map<Drawable, Long> unringed = new WeakHashMap<>();
         private final Handler handler = new Handler(Looper.getMainLooper());
 
-        private Style style;
+        private final int gap;
         private View bar;
         private GlassDrawable glass;
-        private int gap;
         /** Gap added to Instagram's own height and bottom padding of the bar. */
         private int heightGap;
         private int paddingGap;
@@ -400,34 +345,13 @@ public final class GlassNavigationBar {
             this.tabIds = ids(TAB_IDS);
             this.hiddenIds = ids(HIDDEN_IDS);
             this.styleTagId = id(STYLE_TAG_ID);
-            setStyle(Style.load());
+            this.gap = Math.round(GAP_DP * density);
         }
 
         private static int[] ids(String[] names) {
             int[] result = new int[names.length];
             for (int i = 0; i < names.length; i++) result[i] = id(names[i]);
             return result;
-        }
-
-        private void setStyle(Style value) {
-            style = value;
-            gap = Math.round(value.gapDp * density);
-            if (glass != null) {
-                glass.setPalette(new Palette(glass.palette.instagramColor, value));
-                if (!glass.floating) glass.setLift(0);
-                else glass.setPillHeight(pillPx());
-            }
-        }
-
-        void reloadStyle() {
-            try {
-                Style value = Style.load();
-                if (value.equals(style)) return;
-                setStyle(value);
-                if (bar != null) bar.invalidate();
-            } catch (Throwable t) {
-                Logger.printException(() -> "Glass navigation bar: style reload failed", t);
-            }
         }
 
         void start() {
@@ -458,7 +382,7 @@ public final class GlassNavigationBar {
                 if (current.getBackground() != glass) adopt(current);
                 if (glass.floating) lift(current);
                 else unlift(current);
-                if (style.bubble) styleBubbles(current);
+                styleBubbles(current);
                 if (frames++ % DECORATION_CHECK_FRAMES == 0) {
                     hideDecorations();
                     unringBadges(current, 0);
@@ -500,7 +424,7 @@ public final class GlassNavigationBar {
 
         private void bind(View view) {
             bar = view;
-            glass = new GlassDrawable(density, new Palette(Color.WHITE, style));
+            glass = new GlassDrawable(density, new Palette(Color.WHITE));
             heightGap = 0;
             paddingGap = 0;
             liftedHeight = -1;
@@ -525,7 +449,7 @@ public final class GlassNavigationBar {
             }
             if (floating) stableInsets(insets);
             glass.setShape(floating, insets, floating ? pillPx() : 0);
-            glass.setPalette(new Palette(surfaceColor(original), style));
+            glass.setPalette(new Palette(surfaceColor(original)));
             view.setBackground(glass);
 
             // Opaque solid fills inside the bar would hide the glass.
@@ -543,14 +467,14 @@ public final class GlassNavigationBar {
             hideDecorations();
         }
 
-        /** The chosen pill height in pixels. */
+        /** Pill height in pixels. */
         private int pillPx() {
-            return Math.round(style.heightDp * density);
+            return Math.round(PILL_HEIGHT_DP * density);
         }
 
         /**
-         * Vertical middle of the tabs in the bar, which the pill is centered on, so any chosen
-         * height stays around the icons whatever Instagram's own pill height and padding are.
+         * Vertical middle of the tabs in the bar, which the pill is centered on, so the pill
+         * stays around the icons whatever Instagram's own pill height and padding are.
          */
         private float tabsCenter(View view) {
             if (view instanceof ViewGroup) {
@@ -828,7 +752,7 @@ public final class GlassNavigationBar {
             }
 
             // Coarser copies for stronger blur: their pixels disappear in it.
-            int scale = Math.max(2, Math.min(8, Math.round(style.blurDp * density / 6f)));
+            int scale = Math.max(2, Math.min(8, Math.round(BLUR_DP * density / 6f)));
             int width = Math.max(1, view.getWidth() / scale);
             int height = Math.max(1, view.getHeight() / scale);
             Bitmap target = copies.back;
@@ -1058,7 +982,7 @@ public final class GlassNavigationBar {
 
         /** Whether the backdrop is recorded and blurred. */
         boolean blurs() {
-            return backdrop != null && palette.style.blurDp > 0;
+            return backdrop != null;
         }
 
         void setPalette(Palette value) {
@@ -1066,7 +990,7 @@ public final class GlassNavigationBar {
             tintPaint.setColor(blurSupported ? value.tint : value.tintNoBlur);
             surfacePaint.setColor(value.surfaceVeil);
             shadowPaint.setShadowLayer(SHADOW_RADIUS_DP * density, 0f, SHADOW_OFFSET_DP * density, value.shadow);
-            if (backdrop != null) Backdrop.setEffect(backdrop, value.style.blurDp * density, value.backdrop);
+            if (backdrop != null) Backdrop.setEffect(backdrop, BLUR_DP * density, value.backdrop);
             updateShape(getBounds());
             invalidateSelf();
         }
@@ -1146,7 +1070,6 @@ public final class GlassNavigationBar {
         public void draw(@NonNull Canvas canvas) {
             if (getBounds().isEmpty() || shape.isEmpty()) return;
             float radius = radius();
-            boolean edgeLight = palette.style.edge;
 
             int save;
             if (floating) {
@@ -1163,10 +1086,9 @@ public final class GlassNavigationBar {
                 Backdrop.draw(canvas, backdrop, shape);
             }
             canvas.drawRect(rect, tintPaint);
-            if (edgeLight) canvas.drawRect(rect.left, rect.top, rect.right, rect.centerY(), sheenPaint);
+            canvas.drawRect(rect.left, rect.top, rect.right, rect.centerY(), sheenPaint);
             canvas.restoreToCount(save);
 
-            if (!edgeLight) return;
             if (floating) {
                 float r = radius - edgePaint.getStrokeWidth() / 2f;
                 canvas.drawRoundRect(edge, r, r, edgePaint);

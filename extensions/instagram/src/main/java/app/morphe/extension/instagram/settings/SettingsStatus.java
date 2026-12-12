@@ -265,7 +265,7 @@ public class SettingsStatus {
     public static boolean moreOptionsOnProfile = false;
     public static void moreOptionsOnProfile() { moreOptionsOnProfile = true; }
     public static boolean appearanceSection() {
-        return changeAppIcon || changeLikeAnimation || removeEmptyBottomSpace || glassNavigationBar || fontSection()
+        return changeAppIcon || changeLikeAnimation || removeEmptyBottomSpace || fontSection()
                 || MaterialYouTheme.isAmoledAvailable() || MaterialYouTheme.isMaterialYouAvailable();
     }
     public static boolean profileSection() {
@@ -315,6 +315,9 @@ public class SettingsStatus {
         // Registering the callback during navigation patch initialization avoids an extra Instagram startup hook.
         if (!hideNavigationButtons) NavigationBarPatch.registerStartupFeed();
         hideNavigationButtons = true;
+    }
+    public static boolean navigationSection() {
+        return hideNavigationButtons || glassNavigationBar;
     }
 
     // Developer section.

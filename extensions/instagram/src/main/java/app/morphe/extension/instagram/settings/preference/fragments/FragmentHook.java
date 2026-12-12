@@ -67,8 +67,6 @@ public class FragmentHook {
             actionBarTitleKey = "piko_instants_title";
         }else if(key.equals(Constants.PIKO_FRAGMENT_FONT)){
             actionBarTitleKey = "piko_category_font";
-        }else if(key.equals(Constants.PIKO_FRAGMENT_GLASS_NAVIGATION_BAR)){
-            actionBarTitleKey = "piko_glass_navigation_bar";
         }
 
         return actionBarTitleKey;

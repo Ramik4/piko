@@ -130,9 +130,7 @@ public class HookFlags {
         if (!Pref.glassNavigationBar()) return;
         // Content has to scroll behind the bar for the glass to show anything.
         BOOL_FLAGS.put("126024::2", true); // ig_android_modern_ui_edge_to_edge::is_bottom_enabled_for_main_activity
-        if (Pref.glassNavigationBarFloating()) {
-            BOOL_FLAGS.put("126024::12", true); // ig_android_modern_ui_edge_to_edge::is_floating_tab_bar_enabled
-        }
+        BOOL_FLAGS.put("126024::12", true); // ig_android_modern_ui_edge_to_edge::is_floating_tab_bar_enabled
     }
 
     static boolean ownsCatalogEntry(String code) {
