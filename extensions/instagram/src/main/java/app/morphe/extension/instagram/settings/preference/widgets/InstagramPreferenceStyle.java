@@ -651,7 +651,7 @@ public final class InstagramPreferenceStyle {
                     field.setAccessible(true);
                     Drawable drawable = (Drawable) field.get(switchView);
                     if (drawable == null || drawable.getIntrinsicWidth() <= 0 || drawable.getIntrinsicHeight() <= 0) continue;
-                    if (drawable instanceof SwitchPart) return;
+                    if (drawable instanceof SwitchPart) { diag(switchView, dark, "R1"); return; }
                     fields.add(field);
                     drawables.add(drawable);
                     trackWidth = Math.max(trackWidth, drawable.getIntrinsicWidth());
@@ -662,10 +662,10 @@ public final class InstagramPreferenceStyle {
             for (int i = 0; i < drawables.size(); i++) {
                 if (drawables.get(i).getIntrinsicWidth() == trackWidth) {
                     if (hasBorder(drawables.get(i))) {
-                        if (unselectedTrack >= 0) return;
+                        if (unselectedTrack >= 0) { diag(switchView, dark, "R2"); return; }
                         unselectedTrack = i;
                     } else {
-                        if (selectedTrack >= 0) return;
+                        if (selectedTrack >= 0) { diag(switchView, dark, "R3"); return; }
                         selectedTrack = i;
                     }
                 } else if (firstHandle < 0) {
@@ -673,19 +673,19 @@ public final class InstagramPreferenceStyle {
                 } else if (secondHandle < 0) {
                     secondHandle = i;
                 } else {
-                    return;
+                    { diag(switchView, dark, "R4"); return; }
                 }
             }
-            if (selectedTrack < 0 || unselectedTrack < 0 || secondHandle < 0) return;
+            if (selectedTrack < 0 || unselectedTrack < 0 || secondHandle < 0) { diag(switchView, dark, "R5"); return; }
             float firstArea = opaqueArea(drawables.get(firstHandle));
             float secondArea = opaqueArea(drawables.get(secondHandle));
-            if (firstArea == secondArea) return;
+            if (firstArea == secondArea) { diag(switchView, dark, "R6"); return; }
             selectedHandle = firstArea > secondArea ? firstHandle : secondHandle;
             unselectedHandle = firstArea > secondArea ? secondHandle : firstHandle;
 
             // The day drawables' checked track is dark, the night ones' light.
             boolean dayDrawables = Color.luminance(centerColor(drawables.get(selectedTrack))) < 0.5f;
-            if (dayDrawables != dark) return;
+            if (dayDrawables != dark) { diag(switchView, dark, "R7"); return; }
 
             int[] colors = dark ? SWITCH_NIGHT : SWITCH_DAY;
             Drawable track = drawables.get(unselectedTrack);
@@ -694,8 +694,85 @@ public final class InstagramPreferenceStyle {
             set(switchView, fields.get(selectedHandle), SwitchPart.handle(drawables.get(selectedHandle), colors[1]));
             set(switchView, fields.get(unselectedHandle), SwitchPart.handle(drawables.get(unselectedHandle), colors[4]));
             switchView.invalidate();
+            diag(switchView, dark, "REPLACED");
         } catch (Throwable ignored) {
+            diag(switchView, dark, "EXC " + ignored);
             // Keep Instagram's drawables.
+        }
+    }
+
+
+    // TEMP diagnostic, not for the PR.
+    private static final StringBuilder DIAG = new StringBuilder();
+    private static int diagCalls;
+    private static boolean diagScheduled;
+    private static java.lang.ref.WeakReference<CompoundButton> diagFirst;
+
+    private static String describeFields(CompoundButton v) {
+        StringBuilder sb = new StringBuilder();
+        for (Class<?> t = v.getClass(); t != null && t != View.class; t = t.getSuperclass()) {
+            sb.append("[").append(t.getName()).append("]\n");
+            for (Field f : t.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                if (!Drawable.class.isAssignableFrom(f.getType()) && f.getType() != Object.class) continue;
+                try {
+                    f.setAccessible(true);
+                    Object o = f.get(v);
+                    sb.append(" ").append(f.getName()).append(":").append(f.getType().getSimpleName()).append("=");
+                    if (o instanceof Drawable) {
+                        Drawable d = (Drawable) o;
+                        sb.append(o.getClass().getSimpleName()).append(" ").append(d.getIntrinsicWidth()).append("x").append(d.getIntrinsicHeight());
+                        if (d.getIntrinsicWidth() > 0 && d.getIntrinsicHeight() > 0 && !(d instanceof SwitchPart)) {
+                            sb.append(" c#").append(Integer.toHexString(centerColor(d))).append(" b").append(borderWidth(d));
+                        }
+                    } else {
+                        sb.append(o == null ? "null" : o.getClass().getSimpleName());
+                    }
+                    sb.append("\n");
+                } catch (Throwable e) {
+                    sb.append(" ").append(f.getName()).append(" ERR ").append(e).append("\n");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static void diag(CompoundButton v, boolean dark, String reason) {
+        try {
+            diagCalls++;
+            if (diagCalls <= 3) {
+                int ctxMode = v.getContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                int appMode = v.getContext().getApplicationContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                DIAG.append("#").append(diagCalls).append(" ").append(reason).append(" dark=").append(dark)
+                        .append(" ctx=").append(ctxMode).append(" app=").append(appMode)
+                        .append(" checked=").append(v.isChecked()).append("\n");
+                if (diagCalls == 1) {
+                    DIAG.append(describeFields(v));
+                    diagFirst = new java.lang.ref.WeakReference<>(v);
+                }
+            }
+            if (diagScheduled) return;
+            diagScheduled = true;
+            v.postDelayed(() -> {
+                try {
+                    CompoundButton first = diagFirst == null ? null : diagFirst.get();
+                    String later = first == null ? "first gone" : describeFields(first);
+                    Context c = v.getContext();
+                    while (c instanceof ContextWrapper && !(c instanceof Activity)) c = ((ContextWrapper) c).getBaseContext();
+                    if (!(c instanceof Activity)) return;
+                    String text = DIAG + "calls=" + diagCalls + "\n--- 2s later ---\n" + later;
+                    android.widget.TextView tv = new android.widget.TextView(c);
+                    tv.setText(text);
+                    tv.setTextSize(11);
+                    tv.setTextIsSelectable(true);
+                    tv.setPadding(30, 30, 30, 30);
+                    android.widget.ScrollView sv = new android.widget.ScrollView(c);
+                    sv.addView(tv);
+                    new android.app.AlertDialog.Builder(c).setTitle("Switch diag").setView(sv).setPositiveButton("OK", null).show();
+                } catch (Throwable ignored) {
+                }
+            }, 2000);
+        } catch (Throwable ignored) {
         }
     }
 
