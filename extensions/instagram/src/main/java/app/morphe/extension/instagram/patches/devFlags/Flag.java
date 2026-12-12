@@ -80,6 +80,7 @@ public class Flag {
     }
 
     private void localize(String codeKey) {
+        if (true) return; // Check build: no English configuration context.
         try {
             String prefix;
             if (codeKey.contains(",")) {
