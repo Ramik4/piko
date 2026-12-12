@@ -311,6 +311,8 @@
     <string name="piko_navigation_tabs_summary">Choose visible bottom tabs and drag to reorder them</string>
     <string name="piko_navigation_startup_tab">App startup tab</string>
     <string name="piko_navigation_startup_tab_summary">Choose which tab opens when the app starts</string>
+    <string name="piko_glass_navigation_bar">Glass navigation bar</string>
+    <string name="piko_glass_navigation_bar_desc">Turns the bottom tab bar into a floating glass pill with the feed scrolling behind it. Blurred on Android 12 and above. Unavailable when Reels is your home feed</string>
     <string name="piko_navigation_tab_home">Home</string>
     <string name="piko_navigation_tab_following">Following</string>
     <string name="piko_navigation_tab_favorites">Favorites</string>
