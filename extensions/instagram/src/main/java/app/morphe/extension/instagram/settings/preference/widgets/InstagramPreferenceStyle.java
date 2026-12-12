@@ -10,6 +10,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Drawable;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -17,6 +19,7 @@ import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.preference.Preference;
 import android.text.TextUtils;
@@ -35,6 +38,11 @@ import android.widget.CompoundButton;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
 
 import app.morphe.extension.instagram.constants.UI;
 import app.morphe.extension.instagram.patches.customise.font.CustomFontContext;
@@ -579,6 +587,7 @@ public final class InstagramPreferenceStyle {
             boolean checked,
             boolean animate
     ) {
+        themeSwitch(switchView, UI.isDarkMode());
         if (!animate || switchView.isChecked() == checked) {
             switchView.setChecked(checked);
             return;
@@ -619,6 +628,262 @@ public final class InstagramPreferenceStyle {
         return original;
     }
 
+    /** Colors of Instagram's switch, from its day and night drawables. */
+    private static final int[] SWITCH_DAY = {0xff0c1014, 0xffffffff, 0xffdcdfe4, 0xff888b92, 0xff6f7680};
+    private static final int[] SWITCH_NIGHT = {0xffdcdfe4, 0xff0c1014, 0xff5f636c, 0xffa2a9b3, 0xffa3aab4};
+
+    /**
+     * Gives the switch the look of the settings screen's theme. Instagram can run dark while the
+     * device is light, and the switch then loads its drawables for the device's theme whatever
+     * configuration its context asks for: its checked track is black by day and vanishes on the
+     * dark screen. Its drawables are then redrawn in the screen's theme, keeping their shapes.
+     * The checked and unchecked parts are told apart by shape, which both themes share: the
+     * unchecked track has a border, and the checked handle is the larger one.
+     */
+    private static void themeSwitch(CompoundButton switchView, boolean dark) {
+        try {
+            List<Field> fields = new ArrayList<>();
+            List<Drawable> drawables = new ArrayList<>();
+            int trackWidth = 0;
+            for (Class<?> type = switchView.getClass(); type != null && type != CompoundButton.class; type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    if (field.getType() != Drawable.class || Modifier.isStatic(field.getModifiers())) continue;
+                    field.setAccessible(true);
+                    Drawable drawable = (Drawable) field.get(switchView);
+                    if (drawable == null || drawable.getIntrinsicWidth() <= 0 || drawable.getIntrinsicHeight() <= 0) continue;
+                    if (drawable instanceof SwitchPart) return;
+                    fields.add(field);
+                    drawables.add(drawable);
+                    trackWidth = Math.max(trackWidth, drawable.getIntrinsicWidth());
+                }
+            }
+            int selectedTrack = -1, unselectedTrack = -1, selectedHandle = -1, unselectedHandle = -1;
+            int firstHandle = -1, secondHandle = -1;
+            for (int i = 0; i < drawables.size(); i++) {
+                if (drawables.get(i).getIntrinsicWidth() == trackWidth) {
+                    if (hasBorder(drawables.get(i))) {
+                        if (unselectedTrack >= 0) return;
+                        unselectedTrack = i;
+                    } else {
+                        if (selectedTrack >= 0) return;
+                        selectedTrack = i;
+                    }
+                } else if (firstHandle < 0) {
+                    firstHandle = i;
+                } else if (secondHandle < 0) {
+                    secondHandle = i;
+                } else {
+                    return;
+                }
+            }
+            if (selectedTrack < 0 || unselectedTrack < 0 || secondHandle < 0) return;
+            float firstArea = opaqueArea(drawables.get(firstHandle));
+            float secondArea = opaqueArea(drawables.get(secondHandle));
+            if (firstArea == secondArea) return;
+            selectedHandle = firstArea > secondArea ? firstHandle : secondHandle;
+            unselectedHandle = firstArea > secondArea ? secondHandle : firstHandle;
+
+            // The day drawables' checked track is dark, the night ones' light.
+            boolean dayDrawables = Color.luminance(centerColor(drawables.get(selectedTrack))) < 0.5f;
+            if (dayDrawables != dark) return;
+
+            int[] colors = dark ? SWITCH_NIGHT : SWITCH_DAY;
+            Drawable track = drawables.get(unselectedTrack);
+            set(switchView, fields.get(selectedTrack), SwitchPart.track(drawables.get(selectedTrack), colors[0], 0, 0));
+            set(switchView, fields.get(unselectedTrack), SwitchPart.track(track, colors[2], colors[3], borderWidth(track)));
+            set(switchView, fields.get(selectedHandle), SwitchPart.handle(drawables.get(selectedHandle), colors[1]));
+            set(switchView, fields.get(unselectedHandle), SwitchPart.handle(drawables.get(unselectedHandle), colors[4]));
+            switchView.invalidate();
+        } catch (Throwable ignored) {
+            // Keep Instagram's drawables.
+        }
+    }
+
+    private static void set(CompoundButton switchView, Field field, Drawable replacement) throws IllegalAccessException {
+        Drawable current = (Drawable) field.get(switchView);
+        replacement.setBounds(current.getBounds());
+        replacement.setAlpha(current.getAlpha());
+        field.set(switchView, replacement);
+    }
+
+    /** Whether the edge of the drawable, down its middle from the top, differs from its center. */
+    private static boolean hasBorder(Drawable drawable) {
+        return borderWidth(drawable) >= 2;
+    }
+
+    /** Width in pixels of the drawable's border down its middle from the top, 0 for none. */
+    private static int borderWidth(Drawable drawable) {
+        Bitmap bitmap = render(drawable);
+        try {
+            int x = bitmap.getWidth() / 2;
+            int center = bitmap.getHeight() / 2;
+            int fillColor = bitmap.getPixel(x, center) | 0xff000000;
+            int top = -1;
+            for (int y = 0; y < center; y++) {
+                int pixel = bitmap.getPixel(x, y);
+                if (top < 0) {
+                    if (Color.alpha(pixel) < 200) continue;
+                    top = y;
+                }
+                if (colorDistance(pixel | 0xff000000, fillColor) <= 48) return y - top;
+            }
+            return 0;
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static int opaqueArea(Drawable drawable) {
+        Bitmap bitmap = render(drawable);
+        try {
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            int[] pixels = new int[width * height];
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+            int area = 0;
+            for (int pixel : pixels) {
+                if (Color.alpha(pixel) > 128) area++;
+            }
+            return area;
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    /** Bounds of the drawable's opaque pixels, at its intrinsic size. */
+    private static RectF opaqueBounds(Drawable drawable) {
+        Bitmap bitmap = render(drawable);
+        try {
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            int left = width, top = height, right = -1, bottom = -1;
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    if (Color.alpha(bitmap.getPixel(x, y)) <= 128) continue;
+                    left = Math.min(left, x);
+                    top = Math.min(top, y);
+                    right = Math.max(right, x);
+                    bottom = Math.max(bottom, y);
+                }
+            }
+            if (right < 0) return new RectF(0, 0, width, height);
+            return new RectF(left, top, right + 1, bottom + 1);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static int centerColor(Drawable drawable) {
+        Bitmap bitmap = render(drawable);
+        int color = bitmap.getPixel(bitmap.getWidth() / 2, bitmap.getHeight() / 2);
+        bitmap.recycle();
+        return color;
+    }
+
+    private static Bitmap render(Drawable drawable) {
+        int width = drawable.getIntrinsicWidth();
+        int height = drawable.getIntrinsicHeight();
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Rect bounds = new Rect(drawable.getBounds());
+        int alpha = drawable.getAlpha();
+        drawable.setAlpha(255);
+        drawable.setBounds(0, 0, width, height);
+        drawable.draw(new Canvas(bitmap));
+        drawable.setBounds(bounds);
+        drawable.setAlpha(alpha);
+        return bitmap;
+    }
+
+    private static int colorDistance(int a, int b) {
+        return Math.abs(Color.alpha(a) - Color.alpha(b)) + Math.abs(Color.red(a) - Color.red(b))
+                + Math.abs(Color.green(a) - Color.green(b)) + Math.abs(Color.blue(a) - Color.blue(b));
+    }
+
+    /** A part of the switch redrawn in the screen's theme, in the shape of Instagram's part. */
+    private static final class SwitchPart extends Drawable {
+        private final int width;
+        private final int height;
+        private final RectF shape;
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float borderWidth;
+        private final int fillAlpha;
+        private final int borderAlpha;
+        private final RectF drawn = new RectF();
+
+        private SwitchPart(Drawable original, int fillColor, int borderColor, float borderWidth) {
+            this.width = original.getIntrinsicWidth();
+            this.height = original.getIntrinsicHeight();
+            this.shape = opaqueBounds(original);
+            this.borderWidth = borderWidth;
+            fill.setColor(fillColor);
+            border.setColor(borderColor);
+            border.setStyle(Paint.Style.STROKE);
+            fillAlpha = Color.alpha(fillColor);
+            borderAlpha = Color.alpha(borderColor);
+        }
+
+        static SwitchPart track(Drawable original, int fillColor, int borderColor, int borderWidth) {
+            return new SwitchPart(original, fillColor, borderColor, borderWidth);
+        }
+
+        static SwitchPart handle(Drawable original, int color) {
+            return new SwitchPart(original, color, 0, 0);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect bounds = getBounds();
+            if (bounds.isEmpty()) return;
+            float scaleX = bounds.width() / (float) width;
+            float scaleY = bounds.height() / (float) height;
+            drawn.set(bounds.left + shape.left * scaleX, bounds.top + shape.top * scaleY,
+                    bounds.left + shape.right * scaleX, bounds.top + shape.bottom * scaleY);
+            float radius = Math.min(drawn.width(), drawn.height()) / 2f;
+            canvas.drawRoundRect(drawn, radius, radius, fill);
+            if (borderWidth <= 0) return;
+            float stroke = borderWidth * scaleY;
+            border.setStrokeWidth(stroke);
+            drawn.inset(stroke / 2f, stroke / 2f);
+            radius = Math.min(drawn.width(), drawn.height()) / 2f;
+            canvas.drawRoundRect(drawn, radius, radius, border);
+        }
+
+        @Override
+        public int getIntrinsicWidth() {
+            return width;
+        }
+
+        @Override
+        public int getIntrinsicHeight() {
+            return height;
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            fill.setAlpha(fillAlpha * alpha / 255);
+            border.setAlpha(borderAlpha * alpha / 255);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getAlpha() {
+            return fill.getAlpha() * 255 / Math.max(1, fillAlpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            fill.setColorFilter(colorFilter);
+            border.setColorFilter(colorFilter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
     private static CompoundButton createNativeSwitch(Context context) {
         try {
             CompoundButton switchView = Class
@@ -626,6 +891,7 @@ public final class InstagramPreferenceStyle {
                     .asSubclass(CompoundButton.class)
                     .getConstructor(Context.class)
                     .newInstance(context);
+            themeSwitch(switchView, UI.isDarkMode());
             return switchView;
         } catch (ReflectiveOperationException | ClassCastException exception) {
             throw new IllegalStateException("Unable to create Instagram's IgdsSwitch", exception);
